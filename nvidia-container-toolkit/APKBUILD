@@ -1,0 +1,112 @@
+# Contributor: Builder <builder@alpine.local>
+# Maintainer: Builder <builder@alpine.local>
+pkgname=nvidia-container-toolkit
+pkgver=1.19.1
+pkgrel=1
+pkgdesc="NVIDIA Container Toolkit (Apache-2.0, hybrid musl/glibc with gcompat)"
+url="https://github.com/NVIDIA/nvidia-container-toolkit"
+arch="x86_64"
+license="Apache-2.0"
+depends="gcompat libxml2 kmod libcrypto3 libtirpc libseccomp"
+makedepends="binutils tar xz argp-standalone libtirpc-dev libtirpc-static"
+options="!check !strip"
+
+source="
+	nvidia-container-toolkit_1.19.1-1_amd64.deb::https://nvidia.github.io/libnvidia-container/stable/deb/amd64/nvidia-container-toolkit_1.19.1-1_amd64.deb
+	nvidia-container-toolkit-base_1.19.1-1_amd64.deb::https://nvidia.github.io/libnvidia-container/stable/deb/amd64/nvidia-container-toolkit-base_1.19.1-1_amd64.deb
+	libnvidia-container1_1.19.1-1_amd64.deb::https://nvidia.github.io/libnvidia-container/stable/deb/amd64/libnvidia-container1_1.19.1-1_amd64.deb
+	libnvidia-container-tools_1.19.1-1_amd64.deb::https://nvidia.github.io/libnvidia-container/stable/deb/amd64/libnvidia-container-tools_1.19.1-1_amd64.deb
+	compat.c
+"
+
+build() {
+	# Compile the compatibility wrapper
+	gcc -shared -fPIC "$srcdir"/compat.c -o "$srcdir"/libnvidia-compat.so \
+		-Wl,--whole-archive /usr/lib/libargp.a -Wl,--no-whole-archive -ldl -ltirpc
+
+	mkdir -p "$srcdir"/extracted
+	for deb in nvidia-container-toolkit_1.19.1-1_amd64.deb \
+		nvidia-container-toolkit-base_1.19.1-1_amd64.deb \
+		libnvidia-container1_1.19.1-1_amd64.deb \
+		libnvidia-container-tools_1.19.1-1_amd64.deb; do
+		
+		rm -rf "$srcdir"/tmp_extract
+		mkdir -p "$srcdir"/tmp_extract
+		cd "$srcdir"/tmp_extract
+		ar x "$srcdir"/"$deb"
+		
+		mkdir -p data_out
+		tar --no-same-owner --no-same-permissions -C data_out -xf data.tar.xz || tar --no-same-owner --no-same-permissions -C data_out -xf data.tar.gz
+		
+		# Ensure we have permissions
+		chmod -R 777 data_out
+		
+		cp -r data_out/* "$srcdir"/extracted/
+		rm -rf "$srcdir"/tmp_extract
+	done
+	chmod -R 755 "$srcdir"/extracted
+}
+
+package() {
+	mkdir -p "$pkgdir"/usr/bin
+	mkdir -p "$pkgdir"/usr/lib
+	mkdir -p "$pkgdir"/etc/nvidia-container-toolkit
+
+	# Copy compatibility library
+	cp "$srcdir"/libnvidia-compat.so "$pkgdir"/usr/lib/
+
+	# Copy binaries
+	cd "$srcdir"/extracted
+	if [ -d usr/bin ]; then
+		cp usr/bin/* "$pkgdir"/usr/bin/
+	fi
+	if [ -d usr/sbin ]; then
+		cp usr/sbin/* "$pkgdir"/usr/bin/
+	fi
+
+	# Copy libraries
+	if [ -d usr/lib/x86_64-linux-gnu ]; then
+		cp -r usr/lib/x86_64-linux-gnu/* "$pkgdir"/usr/lib/
+	fi
+
+	# Copy config files
+	if [ -d etc/nvidia-container-toolkit ]; then
+		cp -r etc/nvidia-container-toolkit/* "$pkgdir"/etc/nvidia-container-toolkit/
+	fi
+
+	# Setup symlinks for nvidia-container-runtime-hook
+	cd "$pkgdir"/usr/bin
+	ln -sf nvidia-container-toolkit nvidia-container-runtime-hook
+
+	# Wrap all glibc binaries in usr/bin with LD_PRELOAD wrapper
+	cd "$pkgdir"/usr/bin
+	for bin in nvidia-container-toolkit nvidia-container-runtime nvidia-ctk nvidia-cdi-hook; do
+		if [ -f "$bin" ]; then
+			mv "$bin" "$bin".real
+			cat << EOF > "$bin"
+#!/bin/sh
+export LD_PRELOAD="/usr/lib/libnvidia-compat.so /usr/lib/libnvidia-ml.so.1 /usr/lib/libcuda.so.1"
+exec /usr/bin/${bin}.real "\$@"
+EOF
+			chmod +x "$bin"
+		fi
+	done
+
+	# Specifically wrap nvidia-container-cli too
+	if [ -f nvidia-container-cli ]; then
+		mv nvidia-container-cli nvidia-container-cli.real
+		cat << 'EOF' > nvidia-container-cli
+#!/bin/sh
+export LD_PRELOAD="/usr/lib/libnvidia-compat.so /usr/lib/libnvidia-ml.so.1 /usr/lib/libcuda.so.1"
+exec /usr/bin/nvidia-container-cli.real "$@"
+EOF
+		chmod +x nvidia-container-cli
+	fi
+}
+sha512sums="
+938df454ba69959aee18c771c9493b84ec362cb3ff9e22ed2aeaea71ed3bf300ef6ceaa548a9f138a123abe0ef81873a49a622b4ad1d39d8230b302e235d6262  nvidia-container-toolkit_1.19.1-1_amd64.deb
+3b3fb418f88c1eb551469ee478dadcef1ef35fa47fa6d00c5cc101500fa55b16ebb93421749e3daca855c46e7c508581abb35c4d261645323cc92df727896491  nvidia-container-toolkit-base_1.19.1-1_amd64.deb
+8b7557afc791189465cb016afd8880a0517421b6cad4e32c8e17225f02d1ffd6e5f529a73df77414203cade726ad47cb96a3af102c51e71435de1f8b5c16e2f0  libnvidia-container1_1.19.1-1_amd64.deb
+aacd3b318c7b012bf0135ee0ddf7be51abfe672417ca376789319e508159eb4ab42ad13ef8167a71a0ab5b0d2c73063a5049621d9da13060af201a54ff450000  libnvidia-container-tools_1.19.1-1_amd64.deb
+7f8f7a486044f41654ec05bdf0d39732d10882d4d613380788d6cde75ed99a7d41a559785e003c2363f1bd12abc87c12135c6ee62df82cd499bb5ea530a3e01b  compat.c
+"

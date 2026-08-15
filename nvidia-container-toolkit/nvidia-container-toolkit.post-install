@@ -1,0 +1,14 @@
+#!/bin/sh
+
+echo "Registering NVIDIA Container Toolkit in Docker..."
+# Configure NVIDIA Container Toolkit
+# Force use of config path and execute nvidia-ctk runtime configure
+nvidia-ctk runtime configure --runtime=docker --config=/etc/docker/daemon.json || true
+
+# If docker is running, restart it to apply the changes
+if [ -f /var/run/docker.pid ] || rc-service docker status >/dev/null 2>&1; then
+	echo "Restarting Docker service..."
+	rc-service docker restart || true
+fi
+
+echo "Done!"
