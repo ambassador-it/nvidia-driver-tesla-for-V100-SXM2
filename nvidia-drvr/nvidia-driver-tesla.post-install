@@ -1,0 +1,11 @@
+#!/bin/sh
+
+echo "Running post-install actions for NVIDIA Tesla driver..."
+depmod -a 6.6.142-0-lts || true
+ldconfig /usr/lib || true
+
+echo "Registering NVIDIA OpenRC service..."
+rc-update add nvidia default || true
+rc-service nvidia start || true
+
+echo "Done!"

@@ -1,0 +1,158 @@
+# Contributor: Builder <builder@alpine.local>
+# Maintainer: Builder <builder@alpine.local>
+pkgname=nvidia-driver-tesla
+pkgver=550.127.08
+pkgrel=25
+pkgdesc="NVIDIA proprietary driver and kernel modules for Tesla V100"
+url="https://www.nvidia.com"
+arch="x86_64"
+license="proprietary"
+depends="gcompat libxml2 kmod"
+# We need to make sure build-base and linux-lts-dev are installed
+makedepends="linux-lts-dev build-base elfutils-dev patchelf"
+options="!check !strip" # proprietary binaries should not be stripped
+
+source="
+	NVIDIA-Linux-x86_64-550.127.08.run::https://us.download.nvidia.com/tesla/550.127.08/NVIDIA-Linux-x86_64-550.127.08.run
+"
+
+build() {
+	# Extract userspace libraries & binaries from .run file during build phase
+	cd "$srcdir"
+	rm -rf extract-dir
+	sh NVIDIA-Linux-x86_64-550.127.08.run -x --target extract-dir
+
+	# Compile the proprietary kernel modules
+	cd "$srcdir"/extract-dir/kernel
+	unset CC CXX CFLAGS CXXFLAGS LDFLAGS
+	make -j$(nproc) SYSSRC=/usr/src/linux-headers-6.6.142-0-lts
+}
+
+package() {
+	# Install kernel modules
+	mkdir -p "$pkgdir"/lib/modules/6.6.142-0-lts/video
+	cd "$srcdir"/extract-dir/kernel
+	for mod in nvidia.ko nvidia-uvm.ko nvidia-modeset.ko nvidia-drm.ko nvidia-peermem.ko; do
+		gzip -n -c "$mod" > "$pkgdir"/lib/modules/6.6.142-0-lts/video/"$mod".gz
+	done
+
+	# Extract and install userspace libraries & binaries
+	mkdir -p "$pkgdir"/usr/bin
+	mkdir -p "$pkgdir"/usr/lib
+	mkdir -p "$pkgdir"/lib/firmware/nvidia/550.127.08
+	mkdir -p "$pkgdir"/etc/OpenCL/vendors
+	mkdir -p "$pkgdir"/etc/ld.so.conf.d
+
+	cd "$srcdir"/extract-dir
+
+	# Binaries
+	cp nvidia-smi nvidia-debugdump nvidia-cuda-mps-control nvidia-cuda-mps-server "$pkgdir"/usr/bin/
+
+	# Libraries (exclude 32-bit libs, we only want 64-bit)
+	for lib in libcuda.so.550.127.08 		libcudadebugger.so.550.127.08 		libnvcuvid.so.550.127.08 		libnvidia-allocator.so.550.127.08 		libnvidia-cfg.so.550.127.08 		libnvidia-eglcore.so.550.127.08 		libnvidia-encode.so.550.127.08 		libnvidia-fbc.so.550.127.08 		libnvidia-glcore.so.550.127.08 		libnvidia-glsi.so.550.127.08 		libnvidia-glvkspirv.so.550.127.08 		libnvidia-gpucomp.so.550.127.08 		libnvidia-ml.so.550.127.08 		libnvidia-nvvm.so.550.127.08 		libnvidia-opencl.so.550.127.08 		libnvidia-opticalflow.so.550.127.08 		libnvidia-ptxjitcompiler.so.550.127.08 		libnvidia-rtcore.so.550.127.08 		libnvidia-tls.so.550.127.08 		libnvoptix.so.550.127.08 		libvdpau_nvidia.so.550.127.08 		libnvidia-pkcs11-openssl3.so.550.127.08 		libnvidia-pkcs11.so.550.127.08 		libnvidia-api.so.1 		libnvidia-egl-gbm.so.1.1.1 		libnvidia-egl-wayland.so.1.1.13; do
+		
+		cp "$lib" "$pkgdir"/usr/lib/
+	done
+
+	# Generate symlinks
+	cd "$pkgdir"/usr/lib
+	ln -sf libcuda.so.550.127.08 libcuda.so.1
+	ln -sf libcuda.so.1 libcuda.so
+	
+	ln -sf libnvidia-ml.so.550.127.08 libnvidia-ml.so.1
+	ln -sf libnvidia-ml.so.1 libnvidia-ml.so
+	
+	ln -sf libnvidia-cfg.so.550.127.08 libnvidia-cfg.so.1
+	ln -sf libnvidia-cfg.so.1 libnvidia-cfg.so
+
+	ln -sf libnvidia-opencl.so.550.127.08 libnvidia-opencl.so.1
+	ln -sf libnvidia-opencl.so.1 libnvidia-opencl.so
+
+	ln -sf libnvidia-ptxjitcompiler.so.550.127.08 libnvidia-ptxjitcompiler.so.1
+	ln -sf libnvidia-ptxjitcompiler.so.1 libnvidia-ptxjitcompiler.so
+
+	ln -sf libnvidia-allocator.so.550.127.08 libnvidia-allocator.so.1
+	ln -sf libnvidia-allocator.so.1 libnvidia-allocator.so
+
+	ln -sf libnvidia-encode.so.550.127.08 libnvidia-encode.so.1
+	ln -sf libnvidia-encode.so.1 libnvidia-encode.so
+
+	ln -sf libnvidia-opticalflow.so.550.127.08 libnvidia-opticalflow.so.1
+	ln -sf libnvidia-opticalflow.so.1 libnvidia-opticalflow.so
+
+	ln -sf libnvoptix.so.550.127.08 libnvoptix.so.1
+	ln -sf libnvoptix.so.1 libnvoptix.so
+
+	ln -sf libvdpau_nvidia.so.550.127.08 libvdpau_nvidia.so.1
+	ln -sf libvdpau_nvidia.so.1 libvdpau_nvidia.so
+
+	ln -sf libnvidia-fbc.so.550.127.08 libnvidia-fbc.so.1
+	ln -sf libnvidia-fbc.so.1 libnvidia-fbc.so
+
+	# OpenCL ICD
+	echo "libnvidia-opencl.so.1" > "$pkgdir"/etc/OpenCL/vendors/nvidia.icd
+
+	# ld.so.conf.d configuration
+	echo "/usr/lib" > "$pkgdir"/etc/ld.so.conf.d/nvidia.conf
+
+	# Create ld.so.conf
+	mkdir -p "$pkgdir"/etc
+	cat << 'EOF' > "$pkgdir"/etc/ld.so.conf
+/usr/lib
+/lib
+/usr/local/lib
+include /etc/ld.so.conf.d/*.conf
+EOF
+
+	# Create symlinks in /usr/lib/x86_64-linux-gnu for glibc binaries/CDI compatibility
+	mkdir -p "$pkgdir"/usr/lib/x86_64-linux-gnu
+	cd "$pkgdir"/usr/lib
+	for f in lib*.so*; do
+		if [ -f "$f" ] || [ -L "$f" ]; then
+			ln -sf /usr/lib/"$f" "$pkgdir"/usr/lib/x86_64-linux-gnu/"$f"
+		fi
+	done
+
+	# Modprobe blacklist configuration to prevent nouveau from capturing the GPU
+	mkdir -p "$pkgdir"/etc/modprobe.d
+	cat << 'EOF' > "$pkgdir"/etc/modprobe.d/nvidia.conf
+blacklist nouveau
+options nouveau modeset=0
+EOF
+
+	# Install OpenRC init service
+	mkdir -p "$pkgdir"/etc/init.d
+	cat << 'EOF' > "$pkgdir"/etc/init.d/nvidia
+#!/sbin/openrc-run
+
+description="NVIDIA Tesla Driver Persistence Mode Daemon"
+
+depend() {
+	need modules
+}
+
+start() {
+	ebegin "Loading NVIDIA kernel modules"
+	modprobe -a nvidia nvidia-uvm nvidia-modeset nvidia-drm 2>/dev/null
+	eend $?
+
+	ebegin "Enabling NVIDIA Persistence Mode"
+	/usr/bin/nvidia-smi -pm 1 2>/dev/null
+	eend $?
+}
+
+stop() {
+	ebegin "Disabling NVIDIA Persistence Mode"
+	/usr/bin/nvidia-smi -pm 0 2>/dev/null
+	eend $?
+}
+EOF
+	chmod +x "$pkgdir"/etc/init.d/nvidia
+
+	# Firmware
+	cd "$srcdir"/extract-dir/firmware
+	cp * "$pkgdir"/lib/firmware/nvidia/550.127.08/
+}
+sha512sums="
+a407cfe93fda18f8162410eac21cdb0c162b9a51abb968ab85c23125b06003d283dbf7095d5cc572e6af6590a3ae237f3e72b7919e0139c2b68a2089713e7025  NVIDIA-Linux-x86_64-550.127.08.run
+"
